@@ -1,0 +1,6 @@
+name = "tars-web-tester"
+compatibility_date = "2024-05-28"
+
+[assets]
+directory = "./"
+
