@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>TARS AI - Live Tester</title>
+    <style>
+        body { font-family: Arial, sans-serif; background-color: #121212; color: #fff; margin: 0; padding: 20px; display: flex; justify-content: center; }
+        .container { max-width: 500px; width: 100%; background: #1e1e1e; padding: 20px; border-radius: 12px; box-shadow: 0 4px 10px rgba(0,0,0,0.5); }
+        h2 { text-align: center; color: #00e676; margin-bottom: 5px; }
+        .status { text-align: center; margin-bottom: 20px; font-size: 14px; color: #bbb; }
+        .chat-box { height: 350px; background: #000; border-radius: 8px; padding: 15px; overflow-y: auto; margin-bottom: 15px; font-size: 14px; line-height: 1.4; border: 1px solid #333; }
+        .msg { margin-bottom: 10px; padding: 10px; border-radius: 8px; max-width: 85%; word-wrap: break-word; }
+        .msg.user { background: #005c4b; margin-left: auto; text-align: right; }
+        .msg.tars { background: #333; margin-right: auto; text-align: left; color: #00e676; border-left: 3px solid #00e676; }
+        .input-group { display: flex; gap: 10px; margin-bottom: 15px; }
+        input[type="text"] { flex: 1; padding: 12px; border-radius: 6px; border: 1px solid #444; background: #222; color: white; outline: none; }
+        input[type="text"]:focus { border-color: #00e676; }
+        .btn { padding: 12px 15px; border: none; border-radius: 6px; cursor: pointer; font-weight: bold; }
+        .btn-send { background: #00e676; color: #000; }
+        .btn-call { background: #2979ff; color: #fff; width: 100%; font-size: 16px; padding: 15px; transition: 0.3s; }
+        .btn-call.active { background: #ff1744; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h2>TARS AI Tester</h2>
+    <div class="status" id="status">Status: Disconnected 🔴</div>
+    
+    <div class="chat-box" id="chat"></div>
+
+    <div class="input-group">
+        <input type="text" id="msgInput" placeholder="Type a test message...">
+        <button class="btn btn-send" onclick="sendText()">Send</button>
+    </div>
+
+    <button class="btn btn-call" id="callBtn" onclick="toggleCall()">📞 Start Call (Mic)</button>
+</div>
+
+<script>
+    // Aapka Modal Server URL (wahi jo Android me lagaya tha)
+    const WS_URL = "wss://alirazasabir999-debug--tars-core-brain-fastapi-app.modal.run/ws/tars";
+    let ws;
+    let isCalling = false;
+    let audioContext, mediaStream, processor, source;
+
+    const chat = document.getElementById('chat');
+    const status = document.getElementById('status');
+    const callBtn = document.getElementById('callBtn');
+    const msgInput = document.getElementById('msgInput');
+
+    function logMessage(text, sender) {
+        const div = document.createElement('div');
+        div.className = 'msg ' + sender;
+        div.innerText = text;
+        chat.appendChild(div);
+        chat.scrollTop = chat.scrollHeight;
+    }
+
+    function connectWS() {
+        status.innerText = "Status: Connecting... 🟡";
+        ws = new WebSocket(WS_URL);
+        
+        ws.onopen = () => {
+            status.innerText = "Status: Connected! 🟢";
+        };
+
+        ws.onmessage = async (event) => {
+            if (typeof event.data === "string") {
+                // Agar server ne Text bheja (Jaise abhi "Native Audio Token Processed" bhej raha hai)
+                logMessage("TARS: " + event.data, 'tars');
+            } else {
+                // Future ke liye: Jab Fish Speech asali audio bhejay ga
+                logMessage("TARS: 🎵 [Voice Audio Received]", 'tars');
+                playAudio(await event.data.arrayBuffer());
+            }
+        };
+
+        ws.onclose = () => {
+            status.innerText = "Status: Disconnected 🔴";
+            setTimeout(connectWS, 3000); // Agar connection toot jaye toh wapas connect karega
+        };
+    }
+
+    // 1. Text Message Bhejne ka Function
+    function sendText() {
+        const text = msgInput.value.trim();
+        if (!text || !ws || ws.readyState !== WebSocket.OPEN) return;
+        
+        logMessage("You: " + text, 'user');
+        
+        // Modal ka server sirf 'bytes' samajhta hai, isliye text ko bytes me convert karke bhej rahe hain
+        const encoder = new TextEncoder();
+        ws.send(encoder.encode(text)); 
+        
+        msgInput.value = '';
+    }
+
+    // 2. Voice Call (Mic) ka Function
+    async function toggleCall() {
+        if (isCalling) stopCall();
+        else startCall();
+    }
+
+    async function startCall() {
+        try {
+            mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            audioContext = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
+            source = audioContext.createMediaStreamSource(mediaStream);
+            processor = audioContext.createScriptProcessor(4096, 1, 1);
+
+            processor.onaudioprocess = (e) => {
+                if (ws && ws.readyState === WebSocket.OPEN) {
+                    const inputData = e.inputBuffer.getChannelData(0);
+                    // Raw PCM 16-bit me convert kar rahe hain (Bilkul Android App ki tarah)
+                    const pcm16 = new Int16Array(inputData.length);
+                    for (let i = 0; i < inputData.length; i++) {
+                        let s = Math.max(-1, Math.min(1, inputData[i]));
+                        pcm16[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+                    }
+                    ws.send(pcm16.buffer); 
+                }
+            };
+
+            source.connect(processor);
+            processor.connect(audioContext.destination);
+            
+            isCalling = true;
+            callBtn.innerText = "🛑 End Call";
+            callBtn.classList.add("active");
+            logMessage("System: Mic is ON. Aap Tars se baat kar sakte hain 🎙️", 'user');
+
+        } catch (err) {
+            alert("Mic permission denied! Error: " + err);
+        }
+    }
+
+    function stopCall() {
+        if (processor) processor.disconnect();
+        if (source) source.disconnect();
+        if (audioContext) audioContext.close();
+        if (mediaStream) mediaStream.getTracks().forEach(t => t.stop());
+        
+        isCalling = false;
+        callBtn.innerText = "📞 Start Call (Mic)";
+        callBtn.classList.remove("active");
+        logMessage("System: Call Ended 📵", 'user');
+    }
+
+    // Agar Cloud se audio aati hai toh use play karne ka function
+    function playAudio(arrayBuffer) {
+        if (!audioContext) return;
+        const int16Array = new Int16Array(arrayBuffer);
+        const float32Array = new Float32Array(int16Array.length);
+        for (let i = 0; i < int16Array.length; i++) {
+            float32Array[i] = int16Array[i] / 0x8000;
+        }
+        const audioBuffer = audioContext.createBuffer(1, float32Array.length, 16000);
+        audioBuffer.getChannelData(0).set(float32Array);
+        const sourceNode = audioContext.createBufferSource();
+        sourceNode.buffer = audioBuffer;
+        sourceNode.connect(audioContext.destination);
+        sourceNode.start();
+    }
+
+    // Load hotay hi connection jorh do
+    connectWS();
+</script>
+
+</body>
+</html>
